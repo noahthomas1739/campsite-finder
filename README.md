@@ -95,9 +95,9 @@ When the run finishes (about 8 minutes with private campgrounds, 1 minute withou
 the results are in its summary. The search starts from Grapevine; to change that, edit the
 `--lat --lon --from` line in the workflow file.
 
-Texas State Parks (ReserveAmerica) refuse requests from GitHub's servers with "403 Forbidden",
-so a GitHub run can't check state parks; the results say so. Run the tool on your own computer
-to check them.
+Texas State Parks (ReserveAmerica) sometimes refuse requests from GitHub's servers with
+"403 Forbidden". When that happens the results say the parks couldn't be checked (not that
+they're full); run it again, or run the tool on your own computer.
 
 Pull requests only run the tests.
 
