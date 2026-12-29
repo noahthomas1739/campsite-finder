@@ -4,7 +4,7 @@ import unittest
 from datetime import date
 from unittest import mock
 
-from campsite_finder import campspot, cli, geo, hipcamp, recgov, snapshot, texas, web
+from campsite_finder import campspot, cli, geo, hipcamp, recgov, snapshot, texas, towns, web
 
 
 def availability(pairs):
@@ -229,6 +229,7 @@ class EndToEndTest(unittest.TestCase):
                 mock.patch.object(texas, "_fetch", return_value=page), \
                 mock.patch("builtins.print") as p:
             rc = cli.main(["--lat", "32.9343", "--lon", "-97.0781",  # Grapevine
+                           "--direction", "east", "--no-private",
                            "--start", "2026-10-23", "--nights", "1", "--electric"])
         out = "\n".join(str(c.args[0]) for c in p.call_args_list if c.args)
         self.assertEqual(rc, 0)
@@ -264,7 +265,7 @@ class EndToEndTest(unittest.TestCase):
 
         with mock.patch.object(recgov, "_get_json", side_effect=fake), mock.patch("builtins.print"):
             cli.main(["--lat", "32.9343", "--lon", "-97.0781", "--no-state-parks", "--workers", "1",
-                      "--start", "2026-10-23", "--nights", "1"])
+                      "--direction", "east", "--no-private", "--start", "2026-10-23", "--nights", "1"])
         self.assertEqual(checked, ["3", "2"])
 
 
@@ -559,3 +560,51 @@ class SnapshotTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TownsTest(unittest.TestCase):
+    GRAPEVINE = (32.9343, -97.0781)
+
+    def test_every_point_within_two_hours_is_near_a_listed_town(self):
+        lat0, lon0 = self.GRAPEVINE
+        worst = 0
+        for i in range(-24, 25):
+            for j in range(-24, 25):
+                lat, lon = lat0 + i * 0.07, lon0 + j * 0.085
+                if geo.haversine_mi(lat0, lon0, lat, lon) > 110:
+                    continue
+                nearest = min(geo.haversine_mi(lat, lon, tlat, tlon) for _, tlat, tlon in towns.TOWNS)
+                worst = max(worst, nearest)
+        self.assertLess(worst, 30)
+
+    def _private_towns(self, *extra):
+        with mock.patch.object(recgov, "_get_json", return_value={"total": 0, "results": []}), \
+                mock.patch.object(campspot, "parks_near", return_value=([], [])) as cs, \
+                mock.patch.object(hipcamp, "lands_near", return_value=([], [])) as hc, \
+                mock.patch("builtins.print"):
+            cli.main(["--lat", "32.9343", "--lon", "-97.0781", "--no-state-parks",
+                      "--start", "2026-10-23", "--nights", "1", *extra])
+        self.assertEqual(cs.call_args[0][0], hc.call_args[0][0])
+        return cs.call_args[0][0]
+
+    def test_radius_search_reads_private_pages_across_the_whole_area(self):
+        names = self._private_towns()
+        for town in ("Grapevine, TX", "Tyler, TX", "Denison, TX", "Waco, TX", "Mineral Wells, TX", "Ardmore, OK"):
+            self.assertIn(town, names)
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_one_direction_reads_only_that_side(self):
+        names = self._private_towns("--direction", "east")
+        self.assertIn("Tyler, TX", names)
+        self.assertIn("Grapevine, TX", names)  # close by counts in any direction
+        for town in ("Mineral Wells, TX", "Waco, TX", "Ardmore, OK"):
+            self.assertNotIn(town, names)
+
+    def test_shorter_drive_reads_fewer_towns(self):
+        names = self._private_towns("--drive-hours", "1")
+        self.assertIn("Denton, TX", names)
+        for town in ("Tyler, TX", "Waco, TX", "Ardmore, OK"):
+            self.assertNotIn(town, names)
+
+    def test_default_is_every_direction(self):
+        self.assertEqual(cli.parse_args(["--from", "Grapevine, TX"]).direction, "any")

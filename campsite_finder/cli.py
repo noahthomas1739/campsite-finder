@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
-from . import campspot, geo, hipcamp, recgov, texas
+from . import campspot, geo, hipcamp, recgov, texas, towns as town_list
 
 
 def parse_args(argv=None):
@@ -28,8 +28,8 @@ def parse_args(argv=None):
                        help="Furthest you're willing to drive; anything closer counts too (default: 2)")
     where.add_argument("--mph", type=float, default=55.0,
                        help="Straight-line miles covered per hour of driving (default: 55)")
-    where.add_argument("--direction", default="east",
-                       help="Only places in this direction from you: north, ne, east, se, ... or 'any' (default: east)")
+    where.add_argument("--direction", default="any",
+                       help="Only places in this direction from you: north, ne, east, se, ... or 'any' (default: any)")
     where.add_argument("--spread", type=float, default=60.0,
                        help="Degrees either side of --direction to include; 60 means NE through SE for east (default: 60)")
     where.add_argument("--route", nargs="+", action="append", metavar="PLACE",
@@ -46,8 +46,8 @@ def parse_args(argv=None):
     what.add_argument("--electric", action="store_true", help="Only sites with an electric hookup")
     what.add_argument("--all-site-types", action="store_true",
                       help="Include horse, group, pavilion, picnic, shelter and cabin sites (hidden by default)")
-    what.add_argument("--max-campgrounds", type=int, default=80,
-                      help="Max Recreation.gov campgrounds to check, nearest first (default: 80)")
+    what.add_argument("--max-campgrounds", type=int, default=200,
+                      help="Max Recreation.gov campgrounds to check, nearest first (default: 200)")
     what.add_argument("--show-sites", type=int, default=5, help="Sites to list per campground (default: 5)")
     what.add_argument("--no-state-parks", action="store_true",
                       help="Skip checking Texas State Parks")
@@ -82,9 +82,9 @@ def main(argv=None):
 
     stay = f"{check_in:%a %b %d} -> {check_out:%a %b %d}{' (electric hookups only)' if args.electric else ''}"
     if args.route:
-        in_range, place, nearby = route_area(args, stay)
+        in_range, place, nearby, towns = route_area(args, stay)
     else:
-        in_range, place, nearby = radius_area(args, stay)
+        in_range, place, nearby, towns = radius_area(args, stay)
 
     campgrounds = [cg for cg in nearby if in_range(cg.lat, cg.lon)]
     campgrounds.sort(key=lambda cg: place(cg.lat, cg.lon)[0])
@@ -131,8 +131,6 @@ def main(argv=None):
 
     cs_hits = []
     if not args.no_private:
-        towns = [n for r in args.route for n in r] if args.route else [args.origin] if args.origin else []
-        towns = list(dict.fromkeys(towns))
         if towns:
             print(f"Checking private campgrounds on Campspot near {len(towns)} town(s) ...", file=sys.stderr)
             cs_parks, cs_errors = campspot.parks_near(towns)
@@ -168,13 +166,16 @@ def main(argv=None):
     return 0 if hits or park_hits or cs_hits else 1
 
 
+TOWN_MARGIN_MI = 25
+
+
 def radius_area(args, stay):
     """Everything within drive-hours of one starting point, optionally in one direction."""
-    if args.origin:
+    if args.lat is not None and args.lon is not None:  # --from then only names the town
+        o_lat, o_lon = args.lat, args.lon
+    else:
         print(f"Locating {args.origin} ...", file=sys.stderr)
         o_lat, o_lon = geo.geocode(args.origin)
-    else:
-        o_lat, o_lon = args.lat, args.lon
     radius = args.drive_hours * args.mph
     direction = args.direction.lower()
 
@@ -188,9 +189,20 @@ def radius_area(args, stay):
     def place(lat, lon):
         return geo.haversine_mi(o_lat, o_lon, lat, lon), None
 
+    def near_area(lat, lon):
+        # Towns a little past the edge still list campgrounds just inside it.
+        d = geo.haversine_mi(o_lat, o_lon, lat, lon)
+        if d > radius + TOWN_MARGIN_MI:
+            return False
+        if direction == "any" or d <= TOWN_MARGIN_MI:
+            return True
+        return geo.within_heading(geo.bearing_deg(o_lat, o_lon, lat, lon), geo.DIRECTIONS[direction],
+                                  args.spread + 15)
+
+    towns = ([args.origin] if args.origin else []) + town_list.towns_in(near_area)
     print(f"Searching up to {radius:.0f} mi (straight-line) {'in every direction' if direction == 'any' else direction} "
           f"of you for {stay} ...", file=sys.stderr)
-    return in_range, place, recgov.search_campgrounds(o_lat, o_lon, radius, limit=500)
+    return in_range, place, recgov.search_campgrounds(o_lat, o_lon, radius, limit=500), list(dict.fromkeys(towns))
 
 
 def route_area(args, stay):
@@ -218,7 +230,7 @@ def route_area(args, stay):
         for lat, lon in geo.points_along(r, 60):
             for cg in recgov.search_campgrounds(lat, lon, detour + 40, limit=500):
                 found.setdefault(cg.id, cg)
-    return in_range, place, list(found.values())
+    return in_range, place, list(found.values()), list(dict.fromkeys(n for r in args.route for n in r))
 
 
 def where(r):

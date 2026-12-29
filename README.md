@@ -12,7 +12,7 @@ No dependencies. You only need Python 3.9 or newer.
 ```bash
 git clone <this repo> && cd campsite-finder
 
-# This weekend (Fri -> Sun), ~2 hours east of you, electric sites only
+# This weekend (Fri -> Sun), within ~2 hours of you, electric sites only
 python -m campsite_finder --from "Columbus, OH" --drive-hours 2 --direction east --electric
 ```
 
@@ -29,29 +29,34 @@ Pine Lake  (104 mi straight-line; Somewhere, PA)
 
 Click the link and book. Availability changes fast, so book soon after you find a site.
 
-## Grapevine / DFW: anywhere within 2 hours, to the east
+## Grapevine / DFW: everywhere within 2 hours
 
 ```bash
 python3 -m campsite_finder --from "Grapevine, TX" --electric
 ```
 
-This searches everything **from your doorstep out to about 2 hours' drive**, and keeps only places
-**northeast through southeast** of you. Places 30 minutes away count too. Add `--nights 1` for
-Friday night only.
+This searches everything **from your doorstep out to about 2 hours' drive, in every direction**.
+Places 30 minutes away count too. Add `--nights 1` for Friday night only, or `--direction east`
+to keep only places northeast through southeast of you.
 
 From Grapevine, that covers:
 
-- **Texas State Parks:** Lake Tawakoni (~63 mi), Bonham (~69 mi), Purtis Creek (~75 mi), Cooper
-  Lake (both units, ~85 mi), and Tyler (~109 mi).
-- **Recreation.gov:** Army Corps of Engineers lakes to the east, such as Lavon Lake and Jim
-  Chapman Lake.
+- **Texas State Parks:** all 20 within about 2 hours (table below).
+- **Recreation.gov:** every reservable Army Corps of Engineers and other federal campground in
+  range, such as those on Lavon, Texoma, Whitney and Jim Chapman lakes (up to 200, nearest first).
+- **Campspot:** private RV parks and the city parks that book through Campspot, such as The
+  Vineyards (Grapevine) and Hidden Cove (The Colony). The tool reads Campspot's area page for
+  each of about 70 towns across North Texas and southern Oklahoma that fall in range
+  (`campsite_finder/towns.py`), so it sees campgrounds across the whole area, not only near you.
+- **Hipcamp:** private land listings near the same towns (listed with a link, not confirmed open).
 
-It leaves out Ray Roberts and Lake Texoma (north), Cedar Hill (south), and the parks past Tyler. Lake Bob
-Sandlin, Daingerfield, and Lake O' the Pines are 2¼ hours or more. To include them, add
-`--drive-hours 2.5`.
+Not covered: parks with their own booking systems, such as Loyd Park (Grand Prairie) and
+Oklahoma state parks like Lake Murray. Lake Bob Sandlin, Daingerfield, and Lake O' the Pines
+are 2¼ hours or more; add `--drive-hours 2.5` to include them.
 
-To search every direction, use `--direction any`. That checks all 20 state parks within about
-2 hours of Grapevine:
+A search in every direction loads many pages (about 70 town pages each on Campspot and Hipcamp,
+then each Campspot park in range), so it takes several minutes. `--no-private` skips Campspot
+and Hipcamp and takes about a minute.
 
 | Direction | State parks |
 |---|---|
@@ -61,8 +66,7 @@ To search every direction, use `--direction any`. That checks all 20 state parks
 | South / SW | Cedar Hill, Cleburne, Dinosaur Valley, Lake Whitney, Meridian, Fort Parker |
 
 Mother Neff, Lake Bob Sandlin, and Daingerfield are also in the list. They're just past
-2 hours, so they appear with `--drive-hours 2.5`. A search in every direction loads more pages,
-so it takes a few minutes.
+2 hours, so they appear with `--drive-hours 2.5`.
 
 ## Along a drive
 
@@ -86,26 +90,35 @@ using `python -m campsite_finder.snapshot`. It then publishes the page together 
 (`data.json`). On the page, visitors pick the arrival night, number of nights, direction, maximum
 distance, and whether to show electric sites only.
 
-One-time setup: in the repo, go to **Settings → Pages → Build and deployment → Source** and
+The page has never published yet: every run so far stopped at the deploy step with "Not Found",
+which is what GitHub says when Pages isn't switched on. One-time setup: in the repo, go to **Settings → Pages → Build and deployment → Source** and
 choose **GitHub Actions**. Then open the **Actions** tab, pick **Update campsite page**, and click
 **Run workflow**. The page will be at `https://<owner>.github.io/campsite-finder/`.
 
 To change the starting point or distance, edit the `snapshot` command in the workflow file.
 
+Texas State Parks (ReserveAmerica) refuse requests from GitHub's servers with "403 Forbidden",
+so the page can't show state parks; it shows Recreation.gov campgrounds. Run the tool on your
+own computer to check state parks.
+
+A pull request that changes the code also runs the tests and this weekend's full search
+(electric sites, 2 hours of Grapevine, every direction). The results are in the run's summary on
+the Actions tab. Pull requests never publish the page.
+
 ## Options
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--from "City, ST"` / `--lat --lon` | required | Where you're starting |
+| `--from "City, ST"` / `--lat --lon` | required | Where you're starting. With both, `--lat --lon` set the point and `--from` only names it |
 | `--drive-hours` | 2 | Furthest you're willing to drive. Anything closer counts too |
 | `--mph` | 55 | Straight-line miles per hour of driving, used to turn hours into miles |
-| `--direction` | east | Only places this way from you: north, ne, east, se, south, sw, west, nw, or `any` |
+| `--direction` | any | Only places this way from you: north, ne, east, se, south, sw, west, nw, or `any` |
 | `--spread` | 60 | Degrees either side of the direction. 60 means NE through SE for east |
 | `--start` | this Friday | Check-in date `YYYY-MM-DD` |
 | `--nights` | through Sunday | Number of nights |
 | `--electric` | off | Only sites with an electric hookup |
 | `--all-site-types` | off | Include horse, group, pavilion, picnic, shelter and cabin sites, which are hidden by default |
-| `--max-campgrounds` | 80 | Cap on Recreation.gov campgrounds checked, nearest first |
+| `--max-campgrounds` | 200 | Cap on Recreation.gov campgrounds checked, nearest first |
 | `--show-sites` | 5 | Sites listed per campground |
 | `--no-state-parks` | off | Skip checking Texas State Parks |
 | `--no-private` | off | Skip private campgrounds (Campspot and Hipcamp) |
@@ -142,7 +155,7 @@ run it from cron as an alert.
   availability. `campsite_finder/texas.py` reads that JSON, 20 sites per page.
   This is scraping, so it breaks if ReserveAmerica changes its page. When that
   happens, run `python3 tools/capture_reserveamerica.py` to save fresh pages.
-  `campsite_finder/texas.py` keeps a list of East Texas and DFW-area parks. To
+  `campsite_finder/texas.py` keeps a list of the parks around DFW and Central Texas. To
   add one, copy the `parkId=` number from its ReserveAmerica page into `PARKS`.
 
 ## Tests

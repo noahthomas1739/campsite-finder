@@ -7,6 +7,8 @@ on:
   push:
     branches: [main]
     paths: ["site/**", "campsite_finder/**", ".github/workflows/update-site.yml"]
+  pull_request:               # test a change and show this weekend's open sites; never publishes
+    paths: ["site/**", "campsite_finder/**", "tests/**", ".github/workflows/update-site.yml"]
 
 permissions:
   contents: read
@@ -14,13 +16,13 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  group: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || 'pages' }}
   cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,12 +36,23 @@ jobs:
           --lat 32.9343 --lon -97.0781 --origin-name "Grapevine, TX"
           --direction any --drive-hours 2
           --out site/data.json
+      # The full weekend search, including private campgrounds, in the run's summary.
+      # Skipped on the 6-hourly schedule to keep the load on the booking sites light.
+      - name: This weekend, electric sites, 2 hours of Grapevine
+        if: github.event_name != 'schedule'
+        run: |
+          python -m campsite_finder --lat 32.9343 --lon -97.0781 --from "Grapevine, TX" \
+            --direction any --drive-hours 2 --electric --show-sites 3 > weekend.txt || true
+          cat weekend.txt
+          { echo '```'; cat weekend.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
         with:
           path: site
 
   deploy:
     needs: build
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
