@@ -81,29 +81,33 @@ python3 -m campsite_finder --electric --start 2026-11-27 --nights 2 --show-sites
   --route "San Antonio, TX" "Blanco, TX" "Johnson City, TX" "Marble Falls, TX" "Lampasas, TX" "Hamilton, TX" "Stephenville, TX" "Dallas, TX"
 ```
 
-## Web page (GitHub Pages)
+## Run it from GitHub (no computer needed)
 
-`site/index.html` is a page anyone can open to see open sites without running anything. A
-scheduled GitHub Actions job (`.github/workflows/update-site.yml`) runs every 6 hours. It checks
-every campground within about 2 hours of Grapevine, in all directions, for the next 14 nights,
-using `python -m campsite_finder.snapshot`. It then publishes the page together with the results
-(`data.json`). On the page, visitors pick the arrival night, number of nights, direction, maximum
-distance, and whether to show electric sites only.
+The **Find open campsites** workflow (`.github/workflows/update-site.yml`) runs only when you
+start it; nothing runs on a schedule. Open the repo's **Actions** tab, pick **Find open
+campsites**, click **Run workflow**, and set:
 
-The page has never published yet: every run so far stopped at the deploy step with "Not Found",
-which is what GitHub says when Pages isn't switched on. One-time setup: in the repo, go to **Settings → Pages → Build and deployment → Source** and
-choose **GitHub Actions**. Then open the **Actions** tab, pick **Update campsite page**, and click
-**Run workflow**. The page will be at `https://<owner>.github.io/campsite-finder/`.
+- **Check-in date** (blank means this Friday) and **nights** (blank means through Sunday)
+- **Furthest drive in hours** (2) and **direction** (`any`)
+- **Electric hookups only** (on) and **private campgrounds** (on; adds several minutes)
 
-To change the starting point or distance, edit the `snapshot` command in the workflow file.
+When the run finishes (about 8 minutes with private campgrounds, 1 minute without), open it and
+the results are in its summary. The search starts from Grapevine; to change that, edit the
+`--lat --lon --from` line in the workflow file.
 
 Texas State Parks (ReserveAmerica) refuse requests from GitHub's servers with "403 Forbidden",
-so the page can't show state parks; it shows Recreation.gov campgrounds. Run the tool on your
-own computer to check state parks.
+so a GitHub run can't check state parks; the results say so. Run the tool on your own computer
+to check them.
 
-A pull request that changes the code also runs the tests and this weekend's full search
-(electric sites, 2 hours of Grapevine, every direction). The results are in the run's summary on
-the Actions tab. Pull requests never publish the page.
+Pull requests only run the tests.
+
+### Optional web page
+
+`site/index.html` is a page anyone can open to see open sites for the next 14 nights. Tick
+**Also publish the GitHub Pages page** when you run the workflow to rebuild it. The first time,
+switch Pages on: in the repo, go to **Settings → Pages → Build and deployment → Source** and
+choose **GitHub Actions**. Without that, the publish step fails with "Not Found". The page will
+be at `https://<owner>.github.io/campsite-finder/`.
 
 ## Options
 
