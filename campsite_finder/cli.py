@@ -105,7 +105,8 @@ def main(argv=None):
 
     hits = sorted((r for r in results if r.sites), key=lambda r: r.distance_mi)
     errors = [f"{r.campground.name}: {r.error}" for r in results if r.error]
-    print_results(hits, check_in, check_out, args.show_sites)
+    print_results(hits, check_in, check_out, args.show_sites, checked=len(campgrounds),
+                  failed=sum(1 for r in results if r.error))
 
     park_hits = []
     if not args.no_state_parks:
@@ -127,7 +128,8 @@ def main(argv=None):
             park_results = list(pool.map(check_park, parks))
         park_hits = sorted((r for r in park_results if r.sites), key=lambda r: r.distance_mi)
         errors += [f"{r.park.name}: {r.error}" for r in park_results if r.error]
-        print_state_parks(park_hits, check_in, check_out, args.show_sites, checked=len(parks))
+        print_state_parks(park_hits, check_in, check_out, args.show_sites, checked=len(parks),
+                          failed=sum(1 for r in park_results if r.error))
 
     cs_hits = []
     if not args.no_private:
@@ -143,10 +145,12 @@ def main(argv=None):
                     r.sites = campspot.available_sites(p, check_in, check_out, electric_only=args.electric,
                                                        standard_only=not args.all_site_types)
                 except Exception as e:
+                    r.error = str(e)
                     errors.append(f"{p.name} (Campspot): {e}")
                 cs_results.append(r)
             cs_hits = sorted((r for r in cs_results if r.sites), key=lambda r: r.distance_mi)
-            print_campspot(cs_hits, check_in, check_out, checked=len(cs_parks))
+            print_campspot(cs_hits, check_in, check_out, checked=len(cs_parks),
+                           failed=sum(1 for r in cs_results if r.error))
 
             print(f"Looking up private campgrounds on Hipcamp near {len(towns)} town(s) ...", file=sys.stderr)
             lands, land_errors = hipcamp.lands_near(towns, pause=lambda: time.sleep(2))
@@ -239,12 +243,23 @@ def where(r):
     return f"{r.distance_mi:.0f} mi along the route, {r.off_route_mi:.0f} mi off it"
 
 
-def print_results(hits, check_in, check_out, show_sites):
+def checked_note(checked, failed):
+    """'' when everything was checked, else ' (N of them could not be checked)'."""
+    return f" ({failed} of them could not be checked)" if failed else ""
+
+
+def print_results(hits, check_in, check_out, show_sites, checked=None, failed=0):
+    of = f" of {checked}" if checked is not None else ""
     if not hits:
-        print("\nRecreation.gov: no campgrounds with a site open for every night of that stay.\n")
+        if checked and failed >= checked:
+            print(f"\nRecreation.gov: none of the {checked} campground(s) in range could be checked.\n")
+            return
+        print(f"\nRecreation.gov: no campgrounds with a site open for every night of that stay"
+              f"{checked_note(checked, failed)}.\n")
         return
     nights = (check_out - check_in).days
-    print(f"\n{len(hits)} campground(s) with sites open all {nights} night(s):\n")
+    print(f"\n{len(hits)}{of} Recreation.gov campground(s) with sites open all {nights} night(s)"
+          f"{checked_note(checked, failed)}:\n")
     for r in hits:
         cg = r.campground
         loc = ", ".join(x for x in (cg.city.title(), cg.state) if x)
@@ -258,14 +273,20 @@ def print_results(hits, check_in, check_out, show_sites):
         print()
 
 
-def print_state_parks(hits, check_in, check_out, show_sites, checked):
+def print_state_parks(hits, check_in, check_out, show_sites, checked, failed=0):
     if not checked:
         return
     if not hits:
-        print(f"Texas State Parks: none of the {checked} park(s) in range have a site open for every night.\n")
+        if failed >= checked:
+            print(f"Texas State Parks: none of the {checked} park(s) in range could be checked "
+                  f"(see the errors below).\n")
+            return
+        print(f"Texas State Parks: none of the {checked} park(s) in range have a site open for every night"
+              f"{checked_note(checked, failed)}.\n")
         return
     nights = (check_out - check_in).days
-    print(f"{len(hits)} Texas State Park(s) with sites open all {nights} night(s):\n")
+    print(f"{len(hits)} of {checked} Texas State Park(s) with sites open all {nights} night(s)"
+          f"{checked_note(checked, failed)}:\n")
     for r in hits:
         p = r.park
         print(f"{p.name}  ({where(r)})")
@@ -280,14 +301,19 @@ def print_state_parks(hits, check_in, check_out, show_sites, checked):
         print()
 
 
-def print_campspot(hits, check_in, check_out, checked):
+def print_campspot(hits, check_in, check_out, checked, failed=0):
     if not checked:
         return
     if not hits:
-        print(f"Campspot: none of the {checked} private campground(s) in range have a site open for every night.\n")
+        if failed >= checked:
+            print(f"Campspot: none of the {checked} private campground(s) in range could be checked.\n")
+            return
+        print(f"Campspot: none of the {checked} private campground(s) in range have a site open for every night"
+              f"{checked_note(checked, failed)}.\n")
         return
     nights = (check_out - check_in).days
-    print(f"{len(hits)} private campground(s) on Campspot with sites open all {nights} night(s):\n")
+    print(f"{len(hits)} of {checked} private campground(s) on Campspot with sites open all {nights} night(s)"
+          f"{checked_note(checked, failed)}:\n")
     for r in hits:
         p = r.park
         print(f"{p.name}  ({where(r)})")

@@ -608,3 +608,19 @@ class TownsTest(unittest.TestCase):
 
     def test_default_is_every_direction(self):
         self.assertEqual(cli.parse_args(["--from", "Grapevine, TX"]).direction, "any")
+
+
+class BlockedReportTest(unittest.TestCase):
+    def test_blocked_state_parks_are_not_reported_as_full(self):
+        def blocked(url):
+            raise OSError("HTTP Error 403: Forbidden")
+
+        with mock.patch.object(recgov, "_get_json", return_value={"total": 0, "results": []}), \
+                mock.patch.object(texas, "_fetch", side_effect=blocked), \
+                mock.patch("builtins.print") as p:
+            rc = cli.main(["--lat", "32.9343", "--lon", "-97.0781", "--no-private",
+                           "--start", "2026-10-23", "--nights", "1", "--electric"])
+        out = "\n".join(str(c.args[0]) for c in p.call_args_list if c.args)
+        self.assertEqual(rc, 1)
+        self.assertIn("none of the 20 park(s) in range could be checked", out)
+        self.assertNotIn("have a site open for every night", out)
