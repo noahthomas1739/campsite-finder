@@ -15,4 +15,4 @@ jobs:
           python-version: "3.12"
       - env:
           URLS: ${{ inputs.urls }}
-        run: python tools/probe2.py $URLS
+        run: python tools/probe3.py $URLS
