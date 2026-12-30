@@ -11,13 +11,13 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
-from . import campspot, geo, hipcamp, recgov, texas
+from . import campspot, geo, hipcamp, recgov, texas, towns as town_list
 
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(
         prog="campsite-finder",
-        description=("Find available campsites (Recreation.gov and Texas State Parks) within a few "
+        description=("Find available campsites (Recreation.gov, Texas and Oklahoma State Parks, private parks) within a few "
                      "hours' drive of you, in the direction you want to head."),
     )
     where = p.add_argument_group("where")
@@ -28,8 +28,8 @@ def parse_args(argv=None):
                        help="Furthest you're willing to drive; anything closer counts too (default: 2)")
     where.add_argument("--mph", type=float, default=55.0,
                        help="Straight-line miles covered per hour of driving (default: 55)")
-    where.add_argument("--direction", default="east",
-                       help="Only places in this direction from you: north, ne, east, se, ... or 'any' (default: east)")
+    where.add_argument("--direction", default="any",
+                       help="Only places in this direction from you: north, ne, east, se, ... or 'any' (default: any)")
     where.add_argument("--spread", type=float, default=60.0,
                        help="Degrees either side of --direction to include; 60 means NE through SE for east (default: 60)")
     where.add_argument("--route", nargs="+", action="append", metavar="PLACE",
@@ -46,11 +46,11 @@ def parse_args(argv=None):
     what.add_argument("--electric", action="store_true", help="Only sites with an electric hookup")
     what.add_argument("--all-site-types", action="store_true",
                       help="Include horse, group, pavilion, picnic, shelter and cabin sites (hidden by default)")
-    what.add_argument("--max-campgrounds", type=int, default=80,
-                      help="Max Recreation.gov campgrounds to check, nearest first (default: 80)")
+    what.add_argument("--max-campgrounds", type=int, default=200,
+                      help="Max Recreation.gov campgrounds to check, nearest first (default: 200)")
     what.add_argument("--show-sites", type=int, default=5, help="Sites to list per campground (default: 5)")
     what.add_argument("--no-state-parks", action="store_true",
-                      help="Skip checking Texas State Parks")
+                      help="Skip checking Texas and Oklahoma State Parks")
     what.add_argument("--no-private", action="store_true",
                       help="Skip private campgrounds (Campspot and Hipcamp)")
     what.add_argument("--workers", type=int, default=4, help="Parallel requests (be polite; default: 4)")
@@ -82,9 +82,9 @@ def main(argv=None):
 
     stay = f"{check_in:%a %b %d} -> {check_out:%a %b %d}{' (electric hookups only)' if args.electric else ''}"
     if args.route:
-        in_range, place, nearby = route_area(args, stay)
+        in_range, place, nearby, towns = route_area(args, stay)
     else:
-        in_range, place, nearby = radius_area(args, stay)
+        in_range, place, nearby, towns = radius_area(args, stay)
 
     campgrounds = [cg for cg in nearby if in_range(cg.lat, cg.lon)]
     campgrounds.sort(key=lambda cg: place(cg.lat, cg.lon)[0])
@@ -105,13 +105,14 @@ def main(argv=None):
 
     hits = sorted((r for r in results if r.sites), key=lambda r: r.distance_mi)
     errors = [f"{r.campground.name}: {r.error}" for r in results if r.error]
-    print_results(hits, check_in, check_out, args.show_sites)
+    print_results(hits, check_in, check_out, args.show_sites, checked=len(campgrounds),
+                  failed=sum(1 for r in results if r.error))
 
     park_hits = []
     if not args.no_state_parks:
         parks = [p for p in texas.PARKS if in_range(p.lat, p.lon)]
         if parks:
-            print(f"Checking {len(parks)} Texas State Parks ...", file=sys.stderr)
+            print(f"Checking {len(parks)} state parks ...", file=sys.stderr)
 
         def check_park(park):
             result = texas.StateParkResult(park, *place(park.lat, park.lon))
@@ -127,12 +128,11 @@ def main(argv=None):
             park_results = list(pool.map(check_park, parks))
         park_hits = sorted((r for r in park_results if r.sites), key=lambda r: r.distance_mi)
         errors += [f"{r.park.name}: {r.error}" for r in park_results if r.error]
-        print_state_parks(park_hits, check_in, check_out, args.show_sites, checked=len(parks))
+        print_state_parks(park_hits, check_in, check_out, args.show_sites, checked=len(parks),
+                          failed=sum(1 for r in park_results if r.error))
 
     cs_hits = []
     if not args.no_private:
-        towns = [n for r in args.route for n in r] if args.route else [args.origin] if args.origin else []
-        towns = list(dict.fromkeys(towns))
         if towns:
             print(f"Checking private campgrounds on Campspot near {len(towns)} town(s) ...", file=sys.stderr)
             cs_parks, cs_errors = campspot.parks_near(towns)
@@ -145,10 +145,12 @@ def main(argv=None):
                     r.sites = campspot.available_sites(p, check_in, check_out, electric_only=args.electric,
                                                        standard_only=not args.all_site_types)
                 except Exception as e:
+                    r.error = str(e)
                     errors.append(f"{p.name} (Campspot): {e}")
                 cs_results.append(r)
             cs_hits = sorted((r for r in cs_results if r.sites), key=lambda r: r.distance_mi)
-            print_campspot(cs_hits, check_in, check_out, checked=len(cs_parks))
+            print_campspot(cs_hits, check_in, check_out, checked=len(cs_parks),
+                           failed=sum(1 for r in cs_results if r.error))
 
             print(f"Looking up private campgrounds on Hipcamp near {len(towns)} town(s) ...", file=sys.stderr)
             lands, land_errors = hipcamp.lands_near(towns, pause=lambda: time.sleep(2))
@@ -168,13 +170,16 @@ def main(argv=None):
     return 0 if hits or park_hits or cs_hits else 1
 
 
+TOWN_MARGIN_MI = 25
+
+
 def radius_area(args, stay):
     """Everything within drive-hours of one starting point, optionally in one direction."""
-    if args.origin:
+    if args.lat is not None and args.lon is not None:  # --from then only names the town
+        o_lat, o_lon = args.lat, args.lon
+    else:
         print(f"Locating {args.origin} ...", file=sys.stderr)
         o_lat, o_lon = geo.geocode(args.origin)
-    else:
-        o_lat, o_lon = args.lat, args.lon
     radius = args.drive_hours * args.mph
     direction = args.direction.lower()
 
@@ -188,9 +193,20 @@ def radius_area(args, stay):
     def place(lat, lon):
         return geo.haversine_mi(o_lat, o_lon, lat, lon), None
 
+    def near_area(lat, lon):
+        # Towns a little past the edge still list campgrounds just inside it.
+        d = geo.haversine_mi(o_lat, o_lon, lat, lon)
+        if d > radius + TOWN_MARGIN_MI:
+            return False
+        if direction == "any" or d <= TOWN_MARGIN_MI:
+            return True
+        return geo.within_heading(geo.bearing_deg(o_lat, o_lon, lat, lon), geo.DIRECTIONS[direction],
+                                  args.spread + 15)
+
+    towns = ([args.origin] if args.origin else []) + town_list.towns_in(near_area)
     print(f"Searching up to {radius:.0f} mi (straight-line) {'in every direction' if direction == 'any' else direction} "
           f"of you for {stay} ...", file=sys.stderr)
-    return in_range, place, recgov.search_campgrounds(o_lat, o_lon, radius, limit=500)
+    return in_range, place, recgov.search_campgrounds(o_lat, o_lon, radius, limit=500), list(dict.fromkeys(towns))
 
 
 def route_area(args, stay):
@@ -218,7 +234,7 @@ def route_area(args, stay):
         for lat, lon in geo.points_along(r, 60):
             for cg in recgov.search_campgrounds(lat, lon, detour + 40, limit=500):
                 found.setdefault(cg.id, cg)
-    return in_range, place, list(found.values())
+    return in_range, place, list(found.values()), list(dict.fromkeys(n for r in args.route for n in r))
 
 
 def where(r):
@@ -227,12 +243,23 @@ def where(r):
     return f"{r.distance_mi:.0f} mi along the route, {r.off_route_mi:.0f} mi off it"
 
 
-def print_results(hits, check_in, check_out, show_sites):
+def checked_note(checked, failed):
+    """'' when everything was checked, else ' (N of them could not be checked)'."""
+    return f" ({failed} of them could not be checked)" if failed else ""
+
+
+def print_results(hits, check_in, check_out, show_sites, checked=None, failed=0):
+    of = f" of {checked}" if checked is not None else ""
     if not hits:
-        print("\nRecreation.gov: no campgrounds with a site open for every night of that stay.\n")
+        if checked and failed >= checked:
+            print(f"\nRecreation.gov: none of the {checked} campground(s) in range could be checked.\n")
+            return
+        print(f"\nRecreation.gov: no campgrounds with a site open for every night of that stay"
+              f"{checked_note(checked, failed)}.\n")
         return
     nights = (check_out - check_in).days
-    print(f"\n{len(hits)} campground(s) with sites open all {nights} night(s):\n")
+    print(f"\n{len(hits)}{of} Recreation.gov campground(s) with sites open all {nights} night(s)"
+          f"{checked_note(checked, failed)}:\n")
     for r in hits:
         cg = r.campground
         loc = ", ".join(x for x in (cg.city.title(), cg.state) if x)
@@ -246,14 +273,20 @@ def print_results(hits, check_in, check_out, show_sites):
         print()
 
 
-def print_state_parks(hits, check_in, check_out, show_sites, checked):
+def print_state_parks(hits, check_in, check_out, show_sites, checked, failed=0):
     if not checked:
         return
     if not hits:
-        print(f"Texas State Parks: none of the {checked} park(s) in range have a site open for every night.\n")
+        if failed >= checked:
+            print(f"State parks: none of the {checked} park(s) in range could be checked "
+                  f"(see the errors below).\n")
+            return
+        print(f"State parks: none of the {checked} park(s) in range have a site open for every night"
+              f"{checked_note(checked, failed)}.\n")
         return
     nights = (check_out - check_in).days
-    print(f"{len(hits)} Texas State Park(s) with sites open all {nights} night(s):\n")
+    print(f"{len(hits)} of {checked} state park(s) with sites open all {nights} night(s)"
+          f"{checked_note(checked, failed)}:\n")
     for r in hits:
         p = r.park
         print(f"{p.name}  ({where(r)})")
@@ -268,14 +301,19 @@ def print_state_parks(hits, check_in, check_out, show_sites, checked):
         print()
 
 
-def print_campspot(hits, check_in, check_out, checked):
+def print_campspot(hits, check_in, check_out, checked, failed=0):
     if not checked:
         return
     if not hits:
-        print(f"Campspot: none of the {checked} private campground(s) in range have a site open for every night.\n")
+        if failed >= checked:
+            print(f"Campspot: none of the {checked} private campground(s) in range could be checked.\n")
+            return
+        print(f"Campspot: none of the {checked} private campground(s) in range have a site open for every night"
+              f"{checked_note(checked, failed)}.\n")
         return
     nights = (check_out - check_in).days
-    print(f"{len(hits)} private campground(s) on Campspot with sites open all {nights} night(s):\n")
+    print(f"{len(hits)} of {checked} private campground(s) on Campspot with sites open all {nights} night(s)"
+          f"{checked_note(checked, failed)}:\n")
     for r in hits:
         p = r.park
         print(f"{p.name}  ({where(r)})")

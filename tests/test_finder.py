@@ -4,7 +4,7 @@ import unittest
 from datetime import date
 from unittest import mock
 
-from campsite_finder import campspot, cli, geo, hipcamp, recgov, snapshot, texas, web
+from campsite_finder import campspot, cli, geo, hipcamp, recgov, snapshot, texas, towns, web
 
 
 def availability(pairs):
@@ -229,6 +229,7 @@ class EndToEndTest(unittest.TestCase):
                 mock.patch.object(texas, "_fetch", return_value=page), \
                 mock.patch("builtins.print") as p:
             rc = cli.main(["--lat", "32.9343", "--lon", "-97.0781",  # Grapevine
+                           "--direction", "east", "--no-private",
                            "--start", "2026-10-23", "--nights", "1", "--electric"])
         out = "\n".join(str(c.args[0]) for c in p.call_args_list if c.args)
         self.assertEqual(rc, 0)
@@ -245,7 +246,7 @@ class EndToEndTest(unittest.TestCase):
         near = [p.name for p in texas.PARKS if geo.haversine_mi(32.9343, -97.0781, p.lat, p.lon) <= 110]
         self.assertIn("Ray Roberts Lake State Park - Isle du Bois", near)
         self.assertIn("Ray Roberts Lake State Park - Johnson Branch", near)
-        self.assertEqual(len(near), 20)
+        self.assertEqual(len(near), 22)  # 20 in Texas, 2 in Oklahoma
         self.assertEqual(len({p.park_id for p in texas.PARKS}), len(texas.PARKS))
 
     def test_recgov_filtered_to_east_and_sorted_nearest_first(self):
@@ -264,7 +265,7 @@ class EndToEndTest(unittest.TestCase):
 
         with mock.patch.object(recgov, "_get_json", side_effect=fake), mock.patch("builtins.print"):
             cli.main(["--lat", "32.9343", "--lon", "-97.0781", "--no-state-parks", "--workers", "1",
-                      "--start", "2026-10-23", "--nights", "1"])
+                      "--direction", "east", "--no-private", "--start", "2026-10-23", "--nights", "1"])
         self.assertEqual(checked, ["3", "2"])
 
 
@@ -547,7 +548,7 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(snap["first_night"], "2026-10-23")
         self.assertEqual(snap["last_night"], "2026-10-25")
         self.assertEqual(snap["checked"]["recreation_gov"], 1)
-        self.assertEqual(snap["checked"]["state_parks"], 20)
+        self.assertEqual(snap["checked"]["state_parks"], 22)
         lavon = next(c for c in snap["campgrounds"] if c["name"] == "Lavon")
         self.assertEqual(lavon["heading"], "E")
         tyler = next(c for c in snap["campgrounds"] if c["name"] == "Tyler State Park")
@@ -559,3 +560,181 @@ class SnapshotTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TownsTest(unittest.TestCase):
+    GRAPEVINE = (32.9343, -97.0781)
+
+    def test_every_point_within_two_hours_is_near_a_listed_town(self):
+        lat0, lon0 = self.GRAPEVINE
+        worst = 0
+        for i in range(-24, 25):
+            for j in range(-24, 25):
+                lat, lon = lat0 + i * 0.07, lon0 + j * 0.085
+                if geo.haversine_mi(lat0, lon0, lat, lon) > 110:
+                    continue
+                nearest = min(geo.haversine_mi(lat, lon, tlat, tlon) for _, tlat, tlon in towns.TOWNS)
+                worst = max(worst, nearest)
+        self.assertLess(worst, 30)
+
+    def _private_towns(self, *extra):
+        with mock.patch.object(recgov, "_get_json", return_value={"total": 0, "results": []}), \
+                mock.patch.object(campspot, "parks_near", return_value=([], [])) as cs, \
+                mock.patch.object(hipcamp, "lands_near", return_value=([], [])) as hc, \
+                mock.patch("builtins.print"):
+            cli.main(["--lat", "32.9343", "--lon", "-97.0781", "--no-state-parks",
+                      "--start", "2026-10-23", "--nights", "1", *extra])
+        self.assertEqual(cs.call_args[0][0], hc.call_args[0][0])
+        return cs.call_args[0][0]
+
+    def test_radius_search_reads_private_pages_across_the_whole_area(self):
+        names = self._private_towns()
+        for town in ("Grapevine, TX", "Tyler, TX", "Denison, TX", "Waco, TX", "Mineral Wells, TX", "Ardmore, OK"):
+            self.assertIn(town, names)
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_one_direction_reads_only_that_side(self):
+        names = self._private_towns("--direction", "east")
+        self.assertIn("Tyler, TX", names)
+        self.assertIn("Grapevine, TX", names)  # close by counts in any direction
+        for town in ("Mineral Wells, TX", "Waco, TX", "Ardmore, OK"):
+            self.assertNotIn(town, names)
+
+    def test_shorter_drive_reads_fewer_towns(self):
+        names = self._private_towns("--drive-hours", "1")
+        self.assertIn("Denton, TX", names)
+        for town in ("Tyler, TX", "Waco, TX", "Ardmore, OK"):
+            self.assertNotIn(town, names)
+
+    def test_default_is_every_direction(self):
+        self.assertEqual(cli.parse_args(["--from", "Grapevine, TX"]).direction, "any")
+
+
+class BlockedReportTest(unittest.TestCase):
+    def test_blocked_state_parks_are_not_reported_as_full(self):
+        def blocked(url):
+            raise OSError("HTTP Error 403: Forbidden")
+
+        with mock.patch.object(recgov, "_get_json", return_value={"total": 0, "results": []}), \
+                mock.patch.object(texas, "_fetch", side_effect=blocked), \
+                mock.patch("builtins.print") as p:
+            rc = cli.main(["--lat", "32.9343", "--lon", "-97.0781", "--no-private",
+                           "--start", "2026-10-23", "--nights", "1", "--electric"])
+        out = "\n".join(str(c.args[0]) for c in p.call_args_list if c.args)
+        self.assertEqual(rc, 1)
+        self.assertIn("none of the 22 park(s) in range could be checked", out)
+        self.assertNotIn("have a site open for every night", out)
+
+
+def legacy_list_row(site_id, name, loop, site_type, amps=""):
+    amp_img = (f"<img src='x/icon_amps_{amps}.gif' alt='Electric Hookup available: {amps} amp' title='t'>"
+               if amps else "<img src='x/icon_amps_no.gif' alt='Electric Hookup - no' title='t'>")
+    return (f"<div class='br'>\n<div class='td'>\n<div id='maplinkicon_{site_id}_1'><a href='#sr_a'>Map</a></div>\n"
+            f"<div id='div{site_id}' class='siteListLabel'><a href='/camping/p/r/campsiteDetails.do?contractCode=TX"
+            f"&amp;siteId={site_id}&amp;parkId=1'   aria-label='Site: {name} ({site_id})'>{name}</a></div>\n"
+            f"<table role='presentation'><tbody><tr><td></td></tr></tbody></table></div>\n"
+            f"<div class='td'>{loop}</div>\n<div class='td'>{site_type}</div>\n<div class='td maxPeopleCell'>8</div>\n"
+            f"<div class='td'>56 Back-In</div>\n<div class='td amenitiesicons'>\n{amp_img}</div>\n</div>\n")
+
+
+def legacy_cal_row(site_id, name, statuses, start=date(2026, 12, 30)):
+    cells = []
+    for i, st in enumerate(statuses):
+        d = start + __import__("datetime").timedelta(days=i)
+        if st == "a":
+            cells.append(f"<div class='td status a'><a href='/camping/p/r/campsiteDetails.do?siteId={site_id}"
+                         f"&amp;contractCode=TX&amp;parkId=1&amp;offset=0&amp;arvdate={d.month}/{d.day}/{d.year}"
+                         f"&amp;lengthOfStay=1' class='avail'>A</a></div>")
+        else:
+            cells.append(f"<div class='td status {st}'>{st.upper()}</div>")
+    return (f"<div class='br'>\n<div class='td sn'>\n<div class='siteListLabel'><a href='/camping/p/r/"
+            f"campsiteDetails.do?siteId={site_id}&amp;contractCode=TX&amp;parkId=1'>{name}</a></div></div>\n"
+            f"<div class='td loopName' title='X'>X</div>\n" + "\n".join(cells) + "\n")
+
+
+def legacy_page(list_rows, cal_rows, total, start=date(2026, 12, 30)):
+    import datetime
+    head = "".join(f"<div class='th calendar'>\n<div class='date' id='day{i + 1:02d}date'>"
+                   f"{(start + datetime.timedelta(days=i)).day}</div></div>" for i in range(14))
+    return (f"<span id='resulttotal_top'>{total}</span><div id='shoppingitems' class='items'>"
+            f"<div class='br hdr'><div class='th'>Site#</div></div>" + "".join(list_rows) +
+            "</div><div id='calendar' class='items'><div class='thead'>" + head + "</div>" + "".join(cal_rows) + "</div>")
+
+
+class LegacyReserveAmericaTest(unittest.TestCase):
+    TODAY = date(2026, 12, 30)
+    PARK = texas.StatePark("Lake Mineral Wells State Park", "lake-mineral-wells-state-park", 1200101, 32.82, -98.04)
+
+    def pages(self):
+        # Dec 30 .. Jan 12; Jan 1 is index 2, Jan 2 index 3.
+        open_fri_sat = ["a", "a", "a", "a"] + ["r"] * 10
+        fri_only = ["r", "r", "a", "r"] + ["r"] * 10
+        page1 = legacy_page(
+            [legacy_list_row("7124", "019", "LIVE OAK", "Campsite Electric", "30"),
+             legacy_list_row("7057", "002", "POST OAK", "Campsite with Water")],
+            [legacy_cal_row("7124", "019", open_fri_sat), legacy_cal_row("7057", "002", open_fri_sat)], total=27)
+        page2 = legacy_page(
+            [legacy_list_row("7200", "101", "PLATEAU", "Campsite Electric", "50"),
+             legacy_list_row("7300", "H1", "EQUESTRIAN", "Campsite Equestrian with Water", "30")],
+            [legacy_cal_row("7200", "101", fri_only), legacy_cal_row("7300", "H1", open_fri_sat)], total=27)
+        return {texas.legacy_url(self.PARK): page1, texas.legacy_url(self.PARK, 25): page2}
+
+    def legacy(self, park):
+        pages = self.pages()
+        return texas.legacy_sites(park, fetch=pages.__getitem__, delay=0, today=self.TODAY)
+
+    def test_urls(self):
+        self.assertEqual(texas.legacy_url(self.PARK), "https://texasstateparks.reserveamerica.com/camping/"
+                         "lake-mineral-wells-state-park/r/campgroundDetails.do?contractCode=TX&parkId=1200101")
+        ok = next(p for p in texas.PARKS if p.state == "OK")
+        self.assertTrue(texas.legacy_url(ok, 25).startswith("https://okstateparks.reserveamerica.com/campsitePaging.do?"
+                                                            "contractCode=OK&parkId="))
+        self.assertIn("/OK/", ok.url())
+
+    def test_reads_every_page(self):
+        sites = self.legacy(self.PARK)
+        self.assertEqual([s.site.name for s in sites], ["019", "002", "101", "H1"])
+        self.assertEqual(sites.window, (self.TODAY, 14))
+        s019 = sites[0]
+        self.assertTrue(s019.electric)
+        self.assertEqual(s019.site.electric_amps, "30")
+        self.assertEqual(s019.site.loop, "Live Oak")
+        self.assertIn("2027-01-01", s019.open_nights)
+        self.assertNotIn("2027-01-04", s019.open_nights)
+        self.assertFalse(sites[1].electric)
+
+    def refused(self, url):
+        raise texas.urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+
+    def test_falls_back_when_main_site_refuses(self):
+        both = texas.available_sites(self.PARK, date(2027, 1, 1), date(2027, 1, 3), electric_only=True,
+                                     fetch=self.refused, delay=0, legacy=self.legacy)
+        self.assertEqual([s.name for s in both], ["019"])  # 101 is Friday only; H1 is a horse site
+        friday = texas.available_sites(self.PARK, date(2027, 1, 1), date(2027, 1, 2), electric_only=True,
+                                       fetch=self.refused, delay=0, legacy=self.legacy)
+        self.assertEqual([s.name for s in friday], ["019", "101"])
+
+    def test_stay_past_the_calendar_is_still_an_error(self):
+        with self.assertRaises(ValueError) as cm:
+            texas.available_sites(self.PARK, date(2027, 1, 12), date(2027, 1, 14), fetch=self.refused, delay=0,
+                                  legacy=self.legacy)
+        self.assertIn("backup page only covers Dec 30 to Jan 12", str(cm.exception))
+
+    def test_other_errors_do_not_fall_back(self):
+        def boom(url):
+            raise OSError("timed out")
+
+        with self.assertRaises(OSError):
+            texas.available_sites(self.PARK, date(2027, 1, 1), date(2027, 1, 2), fetch=boom, delay=0,
+                                  legacy=lambda p: self.fail("should not fall back"))
+
+    def test_site_nights_fallback(self):
+        out = texas.site_nights(self.PARK, self.TODAY, 14, fetch=self.refused, delay=0, legacy=self.legacy)
+        names = {s.name: (electric, nights) for s, electric, nights in out}
+        self.assertNotIn("H1", names)
+        self.assertEqual(names["101"], (True, ["2027-01-01"]))
+        self.assertFalse(names["002"][0])
+
+    def test_page_without_calendar_raises(self):
+        with self.assertRaises(ValueError):
+            texas.parse_legacy_page("<html>Access denied</html>")
