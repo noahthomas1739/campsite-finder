@@ -17,7 +17,7 @@ from . import campspot, geo, hipcamp, recgov, texas, towns as town_list
 def parse_args(argv=None):
     p = argparse.ArgumentParser(
         prog="campsite-finder",
-        description=("Find available campsites (Recreation.gov and Texas State Parks) within a few "
+        description=("Find available campsites (Recreation.gov, Texas and Oklahoma State Parks, private parks) within a few "
                      "hours' drive of you, in the direction you want to head."),
     )
     where = p.add_argument_group("where")
@@ -50,7 +50,7 @@ def parse_args(argv=None):
                       help="Max Recreation.gov campgrounds to check, nearest first (default: 200)")
     what.add_argument("--show-sites", type=int, default=5, help="Sites to list per campground (default: 5)")
     what.add_argument("--no-state-parks", action="store_true",
-                      help="Skip checking Texas State Parks")
+                      help="Skip checking Texas and Oklahoma State Parks")
     what.add_argument("--no-private", action="store_true",
                       help="Skip private campgrounds (Campspot and Hipcamp)")
     what.add_argument("--workers", type=int, default=4, help="Parallel requests (be polite; default: 4)")
@@ -112,7 +112,7 @@ def main(argv=None):
     if not args.no_state_parks:
         parks = [p for p in texas.PARKS if in_range(p.lat, p.lon)]
         if parks:
-            print(f"Checking {len(parks)} Texas State Parks ...", file=sys.stderr)
+            print(f"Checking {len(parks)} state parks ...", file=sys.stderr)
 
         def check_park(park):
             result = texas.StateParkResult(park, *place(park.lat, park.lon))
@@ -278,14 +278,14 @@ def print_state_parks(hits, check_in, check_out, show_sites, checked, failed=0):
         return
     if not hits:
         if failed >= checked:
-            print(f"Texas State Parks: none of the {checked} park(s) in range could be checked "
+            print(f"State parks: none of the {checked} park(s) in range could be checked "
                   f"(see the errors below).\n")
             return
-        print(f"Texas State Parks: none of the {checked} park(s) in range have a site open for every night"
+        print(f"State parks: none of the {checked} park(s) in range have a site open for every night"
               f"{checked_note(checked, failed)}.\n")
         return
     nights = (check_out - check_in).days
-    print(f"{len(hits)} of {checked} Texas State Park(s) with sites open all {nights} night(s)"
+    print(f"{len(hits)} of {checked} state park(s) with sites open all {nights} night(s)"
           f"{checked_note(checked, failed)}:\n")
     for r in hits:
         p = r.park

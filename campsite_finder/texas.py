@@ -1,4 +1,4 @@
-"""Texas State Parks, booked through ReserveAmerica.
+"""Texas and Oklahoma State Parks, booked through ReserveAmerica.
 
 There's no public API, but ReserveAmerica's campsite search page embeds its results
 as JSON (<script id="initialState">): every site with its type, loop, hookups and a
@@ -7,17 +7,27 @@ page, selected with ?pageNumber=N (0-based).
 
 Park IDs come from the parkId= parameter on each park's ReserveAmerica page.
 Coordinates are approximate park locations, used only for distance filtering.
+
+www.reserveamerica.com often refuses requests from data centers (such as GitHub's
+servers) with 403 Forbidden. The older state sites (texasstateparks.reserveamerica.com,
+okstateparks.reserveamerica.com) still answer there, so when the main page is refused the
+tool reads the older park page instead: a list of sites with type and amps, and a
+two-week calendar ("A" = available) starting today, 25 sites per page. That covers stays
+that end within the next 14 nights; anything later still needs the main page.
 """
 
 from __future__ import annotations
 
+import html as htmllib
+import http.cookiejar
 import json
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import date, timedelta
 from string import capwords
 
 from .filters import is_specialty
@@ -30,6 +40,10 @@ HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 MAX_PAGES = 15  # safety cap; the biggest park here has ~7 pages of 20 sites
+LEGACY_HOSTS = {"TX": "https://texasstateparks.reserveamerica.com",
+                "OK": "https://okstateparks.reserveamerica.com"}
+LEGACY_PAGE_SIZE = 25
+LEGACY_MAX_PAGES = 20
 
 
 @dataclass
@@ -40,9 +54,10 @@ class StatePark:
     lat: float
     lon: float
     notes: str = ""
+    state: str = "TX"
 
     def url(self, check_in=None, nights=None):
-        url = f"{BASE}/explore/{self.slug}/TX/{self.park_id}/campsites"
+        url = f"{BASE}/explore/{self.slug}/{self.state}/{self.park_id}/campsites"
         if check_in:
             url += "?" + urllib.parse.urlencode({"arrivalDate": check_in.isoformat(), "lengthOfStay": nights})
         return url
@@ -142,6 +157,11 @@ PARKS = [
               notes="Joe Pool Lake, inside DFW"),
     StatePark("Eisenhower State Park", "eisenhower-state-park", 1200118, 33.81, -96.61,
               notes="Lake Texoma, north of DFW"),
+    # Oklahoma State Parks, same booking system (contract code OK).
+    StatePark("Lake Murray State Park (OK)", "lake-murray-state-park", 1260040, 34.07, -97.10,
+              notes="Ardmore, OK", state="OK"),
+    StatePark("Lake Texoma State Park (OK)", "lake-texoma-state-park", 1260027, 33.99, -96.64,
+              notes="Kingston, OK", state="OK"),
 ]
 
 
@@ -205,7 +225,34 @@ def _fetch(url):
         return resp.read().decode("utf-8", "replace")
 
 
-def available_sites(park, check_in, check_out, electric_only=False, standard_only=True, fetch=None, delay=1.0):
+def _refused(e):
+    """The main site turned us away (403 page, or a page without its data)."""
+    return (isinstance(e, urllib.error.HTTPError) and e.code == 403) or \
+        (isinstance(e, ValueError) and "initialState" in str(e))
+
+
+def available_sites(park, check_in, check_out, electric_only=False, standard_only=True, fetch=None, delay=1.0,
+                    legacy=None):
+    """Sites open every night of the stay. Falls back to the older state site when the main
+    site refuses the request and the stay fits in its two-week calendar."""
+    try:
+        return _available_sites(park, check_in, check_out, electric_only, standard_only, fetch, delay)
+    except Exception as e:
+        if not _refused(e):
+            raise
+        sites = (legacy or legacy_sites)(park)
+        start, days = sites.window
+        if check_in < start or check_out > start + timedelta(days=days):
+            raise ValueError(f"{e} (the backup page only covers {start:%b %d} to "
+                             f"{start + timedelta(days=days - 1):%b %d})") from e
+        nights = [(check_in + timedelta(days=i)).isoformat() for i in range((check_out - check_in).days)]
+        return [s.site for s in sites
+                if (not standard_only or not is_specialty(s.site.site_type))
+                and (not electric_only or s.electric)
+                and all(n in s.open_nights for n in nights)]
+
+
+def _available_sites(park, check_in, check_out, electric_only=False, standard_only=True, fetch=None, delay=1.0):
     fetch = fetch or _fetch
     nights = (check_out - check_in).days
     base = park.url(check_in, nights)
@@ -225,10 +272,27 @@ def available_sites(park, check_in, check_out, electric_only=False, standard_onl
     return sites
 
 
-def site_nights(park, start, days, standard_only=True, fetch=None, delay=1.0):
+def site_nights(park, start, days, standard_only=True, fetch=None, delay=1.0, legacy=None):
     """Every nightly site with at least one open night in the `days` nights from start,
     as (StateParkSite, electric, [open ISO dates]). One pass over all result pages:
     each record's availabilityGrid covers about two weeks from the arrival date."""
+    try:
+        return _site_nights(park, start, days, standard_only, fetch, delay)
+    except Exception as e:
+        if not _refused(e):
+            raise
+        window = {(start + timedelta(days=i)).isoformat() for i in range(days)}
+        out = []
+        for s in (legacy or legacy_sites)(park):
+            if standard_only and is_specialty(s.site.site_type):
+                continue
+            nights = sorted(n for n in s.open_nights if n in window)
+            if nights:
+                out.append((s.site, s.electric, nights))
+        return out
+
+
+def _site_nights(park, start, days, standard_only=True, fetch=None, delay=1.0):
     fetch = fetch or _fetch
     window = [(start + timedelta(days=i)).isoformat() for i in range(days)]
     base = park.url(start, 1)
@@ -257,4 +321,106 @@ def site_nights(park, start, days, standard_only=True, fetch=None, delay=1.0):
         if page >= (results.get("totalPages") or 0):
             break
         time.sleep(delay)
+    return out
+
+
+# --- Older ReserveAmerica state sites (backup when www.reserveamerica.com refuses) ---
+
+@dataclass
+class LegacySite:
+    site: StateParkSite
+    electric: bool
+    open_nights: set
+
+
+class LegacySites(list):
+    """LegacySite list with .window = (first night, number of nights) of the calendar."""
+    window = (date.min, 0)
+
+
+def legacy_url(park, start_idx=0):
+    host = LEGACY_HOSTS[park.state]
+    q = f"contractCode={park.state}&parkId={park.park_id}"
+    if start_idx:
+        return f"{host}/campsitePaging.do?{q}&startIdx={start_idx}"
+    return f"{host}/camping/{park.slug}/r/campgroundDetails.do?{q}"
+
+
+def _rows(section):
+    return re.split(r"<div class='br'>", section)[1:]
+
+
+def parse_legacy_page(page_html, today=None):
+    """(sites on this page as LegacySite, total sites, (first night, nights) of the calendar)."""
+    cal_at = page_html.find("id='calendar'")
+    list_at = page_html.find("id='shoppingitems'")
+    if cal_at < 0 or list_at < 0:
+        raise ValueError("ReserveAmerica park page had no site calendar (blocked, or the page changed)")
+    total = re.search(r"id='resulttotal(?:_dr)?_top'>(\d+)<", page_html)
+    total = int(total.group(1)) if total else 0
+
+    info = {}
+    list_part = page_html[list_at:cal_at] if list_at < cal_at else page_html[list_at:]
+    for row in _rows(list_part):
+        sid = re.search(r"id='div(\d+)'", row)
+        if not sid:
+            continue
+        name = re.search(r"class='siteListLabel'><a[^>]*>([^<]*)</a>", row)
+        cells = [htmllib.unescape(c).strip() for c in re.findall(r"<div class='td'>([^<]*)</div>", row)]
+        amps = re.search(r"alt='Electric Hookup available: (\d+) amp'", row)
+        info[sid.group(1)] = (name.group(1).strip() if name else "", cells, amps.group(1) if amps else "")
+
+    days = [int(d) for d in re.findall(r"id='day\d+date'>(\d+)<", page_html[cal_at:])]
+    start = _calendar_start(days, today or date.today())
+    sites = LegacySites()
+    sites.window = (start, len(days))
+    cal_part = page_html[cal_at:list_at] if cal_at < list_at else page_html[cal_at:]
+    for row in _rows(cal_part):
+        sid = re.search(r"siteId=(\d+)", row)
+        if not sid or sid.group(1) not in info:
+            continue
+        name, cells, amps = info[sid.group(1)]
+        loop = cells[0] if cells else ""
+        site_type = cells[1] if len(cells) > 1 else ""
+        open_nights = set()
+        for m, d, y in re.findall(r"class='td status a[^']*'><a [^>]*arvdate=(\d+)/(\d+)/(\d{4})", row):
+            open_nights.add(date(int(y), int(m), int(d)).isoformat())
+        t = site_type.lower()
+        electric = (("electric" in t or "full hookup" in t) and "non" not in t) or bool(amps)
+        sites.append(LegacySite(StateParkSite(name=name, loop=capwords(loop), site_type=site_type,
+                                              electric_amps=amps), electric, open_nights))
+    return sites, total, sites.window
+
+
+def _calendar_start(days, today):
+    """The calendar's first column as a date: the day of month nearest today that matches."""
+    if not days:
+        return today
+    for delta in (0, -1, 1, -2, 2):
+        d = today + timedelta(days=delta)
+        if d.day == days[0]:
+            return d
+    return today
+
+
+def legacy_sites(park, fetch=None, delay=1.0, today=None):
+    """Every site on the older state site, with its open nights in the two-week calendar."""
+    if fetch is None:
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+        def fetch(url):  # one session: the paging pages depend on its cookie
+            with opener.open(urllib.request.Request(url, headers=HEADERS), timeout=40) as resp:
+                return resp.read().decode("utf-8", "replace")
+
+    out = LegacySites()
+    sites, total, out.window = parse_legacy_page(fetch(legacy_url(park)), today)
+    out.extend(sites)
+    idx = LEGACY_PAGE_SIZE
+    while idx < total and idx < LEGACY_PAGE_SIZE * LEGACY_MAX_PAGES:
+        time.sleep(delay)
+        more, _, _ = parse_legacy_page(fetch(legacy_url(park, idx)), today)
+        if not more:
+            break
+        out.extend(more)
+        idx += LEGACY_PAGE_SIZE
     return out

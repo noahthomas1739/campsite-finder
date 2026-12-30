@@ -41,7 +41,8 @@ to keep only places northeast through southeast of you.
 
 From Grapevine, that covers:
 
-- **Texas State Parks:** all 20 within about 2 hours (table below).
+- **State parks:** all 20 Texas State Parks within about 2 hours (table below), plus Lake Murray
+  and Lake Texoma State Parks in Oklahoma.
 - **Recreation.gov:** every reservable Army Corps of Engineers and other federal campground in
   range, such as those on Lavon, Texoma, Whitney and Jim Chapman lakes (up to 200, nearest first).
 - **Campspot:** private RV parks and the city parks that book through Campspot, such as The
@@ -50,9 +51,17 @@ From Grapevine, that covers:
   (`campsite_finder/towns.py`), so it sees campgrounds across the whole area, not only near you.
 - **Hipcamp:** private land listings near the same towns (listed with a link, not confirmed open).
 
-Not covered: parks with their own booking systems, such as Loyd Park (Grand Prairie) and
-Oklahoma state parks like Lake Murray. Lake Bob Sandlin, Daingerfield, and Lake O' the Pines
-are 2¼ hours or more; add `--drive-hours 2.5` to include them.
+Not covered, because they can't be checked online from a script:
+
+- **Loyd Park (Grand Prairie):** its booking site refuses requests from GitHub's servers.
+- **Willow Grove Park (Lake Dallas):** books through a form-based site with no readable availability.
+- **Lake Park (Lewisville):** reservations by phone or email only.
+- **Twin Coves Park (Flower Mound):** no online booking listed.
+- **Small city parks** such as Kindley Park (Graham) and Wichita Bend (Wichita Falls): first come,
+  first served.
+
+Lake Bob Sandlin, Daingerfield, and Lake O' the Pines are 2¼ hours or more; add
+`--drive-hours 2.5` to include them.
 
 A search in every direction loads many pages (about 70 town pages each on Campspot and Hipcamp,
 then each Campspot park in range), so it takes several minutes. `--no-private` skips Campspot
@@ -95,9 +104,10 @@ When the run finishes (about 8 minutes with private campgrounds, 1 minute withou
 the results are in its summary. The search starts from Grapevine; to change that, edit the
 `--lat --lon --from` line in the workflow file.
 
-Texas State Parks (ReserveAmerica) sometimes refuse requests from GitHub's servers with
-"403 Forbidden". When that happens the results say the parks couldn't be checked (not that
-they're full); run it again, or run the tool on your own computer.
+The main ReserveAmerica site often refuses requests from GitHub's servers with "403 Forbidden".
+When it does, the tool reads the older Texas and Oklahoma State Parks booking pages instead,
+which still answer. Those pages show the next 14 nights, so a stay that ends later than that
+can't be checked from GitHub; the results say so instead of calling the parks full.
 
 Pull requests only run the tests.
 
@@ -124,7 +134,7 @@ be at `https://<owner>.github.io/campsite-finder/`.
 | `--all-site-types` | off | Include horse, group, pavilion, picnic, shelter and cabin sites, which are hidden by default |
 | `--max-campgrounds` | 200 | Cap on Recreation.gov campgrounds checked, nearest first |
 | `--show-sites` | 5 | Sites listed per campground |
-| `--no-state-parks` | off | Skip checking Texas State Parks |
+| `--no-state-parks` | off | Skip checking Texas and Oklahoma State Parks |
 | `--no-private` | off | Skip private campgrounds (Campspot and Hipcamp) |
 
 The exit code is 0 when something is found and 1 when nothing is, so you can
@@ -153,14 +163,19 @@ run it from cron as an alert.
   with rating, starting price, and whether they have electric hookups (`--electric` keeps only
   those). Hipcamp's page doesn't include availability for specific dates, so these are listed
   with a link that opens your dates instead of being confirmed open. Use `--no-private` to skip
-  them. - **Texas State Parks** book through ReserveAmerica, which has no public API.
+  them.
+- **Texas and Oklahoma State Parks** book through ReserveAmerica, which has no public API.
   Its campsite search page (`reserveamerica.com/explore/<park>/TX/<id>/campsites`)
   embeds its results as JSON, including each site's type, hookups and nightly
   availability. `campsite_finder/texas.py` reads that JSON, 20 sites per page.
   This is scraping, so it breaks if ReserveAmerica changes its page. When that
   happens, run `python3 tools/capture_reserveamerica.py` to save fresh pages.
-  `campsite_finder/texas.py` keeps a list of the parks around DFW and Central Texas. To
-  add one, copy the `parkId=` number from its ReserveAmerica page into `PARKS`.
+  When that site refuses the request (403), `texas.py` reads the older state site instead
+  (`texasstateparks.reserveamerica.com` or `okstateparks.reserveamerica.com`): its park page
+  lists 25 sites at a time, each with its type, amps and a 14-night calendar.
+  `campsite_finder/texas.py` keeps a list of the parks around DFW and Central Texas, plus two in
+  Oklahoma. To add one, copy the `parkId=` number from its ReserveAmerica page into `PARKS`
+  (with `state="OK"` for Oklahoma).
 
 ## Tests
 

@@ -82,7 +82,7 @@ def build(args, today=None):
         except Exception as e:
             return None, f"{park.name}: {e}"
         return {
-            "name": park.name, "source": "Texas State Parks", "miles": d, "heading": heading,
+            "name": park.name, "source": "State parks", "miles": d, "heading": heading,
             "url": park.url(), "booking_url_template": park.url() + "?arrivalDate={arrival}&lengthOfStay={nights}",
             "sites": [{
                 "name": s.name, "loop": s.loop, "type": s.site_type, "electric": electric,
