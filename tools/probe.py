@@ -15,6 +15,14 @@ def get(url, accept="text/html,application/json;q=0.9,*/*;q=0.8"):
         return None, url, "", repr(e)
 
 for url in sys.argv[1:]:
+    if url.startswith("RAW:"):
+        _, marker, url = url.split("|", 2) if "|" in url else ("", "", url[4:])
+        st, final, ct, body = get(url)
+        print("=" * 100)
+        print("RAW", url, "->", st, len(body))
+        i = body.find(marker) if marker else 0
+        print(body[max(0, i - 4000): i + 16000])
+        continue
     st, final, ct, body = get(url)
     print("=" * 100)
     print(url, "->", st, final, ct, len(body))
